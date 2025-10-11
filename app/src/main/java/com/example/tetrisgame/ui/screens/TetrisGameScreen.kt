@@ -1,37 +1,54 @@
 package com.example.tetrisgame.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.offset
+import android.util.Log
+import com.example.tetrisgame.ai.AIAssistant
+import com.example.tetrisgame.ai.TetrisAI
 import com.example.tetrisgame.audio.EnhancedSoundManager
-import com.example.tetrisgame.audio.MusicGenerator
+import com.example.tetrisgame.audio.RealMusicManager
 import com.example.tetrisgame.game.TetrisEngine
 import com.example.tetrisgame.game.TetrisGameState
-import com.example.tetrisgame.ui.components.header.CompactGameHeader
-import com.example.tetrisgame.ui.components.controls.TetrisStyledControls
-import com.example.tetrisgame.ui.components.dialogs.PauseMenuDialog
-import com.example.tetrisgame.ui.components.dialogs.GestureHintOverlay
-import com.example.tetrisgame.ui.theme.TetrisTheme
+import com.example.tetrisgame.input.GestureType
 import com.example.tetrisgame.input.HapticFeedbackManager
 import com.example.tetrisgame.input.swipeGestures
-import com.example.tetrisgame.input.GestureType
-import com.example.tetrisgame.ui.effects.rememberShakeController
-import com.example.tetrisgame.ui.effects.AnimatedBackground
-import com.example.tetrisgame.ui.TetrisBoard
 import com.example.tetrisgame.ui.GameOverDialog
+import com.example.tetrisgame.ui.TetrisBoard
+import com.example.tetrisgame.ui.components.controls.TetrisStyledControls
+import com.example.tetrisgame.ui.components.dialogs.GestureHintOverlay
+import com.example.tetrisgame.ui.components.dialogs.PauseMenuDialog
+import com.example.tetrisgame.ui.components.header.CompactGameHeader
+import com.example.tetrisgame.ui.effects.AnimatedBackground
+import com.example.tetrisgame.ui.effects.rememberShakeController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -49,9 +66,140 @@ fun TetrisGame(
     val coroutineScope = rememberCoroutineScope()
     val modeConfig = remember { com.example.tetrisgame.data.models.GameModeConfig.getConfig(gameMode) }
 
+    // Animated Hard Drop State
+    var isHardDropping by remember { mutableStateOf(false) }
+    var hardDropStartY by remember { mutableStateOf(0) }
+    var hardDropTargetY by remember { mutableStateOf(0) }
+    var hardDropAnimationProgress by remember { mutableStateOf(0f) }
+
+    // Helper function for animated hard drop
+    suspend fun performAnimatedHardDrop() {
+        if (isHardDropping) return // Prevent multiple hard drops
+
+        val currentPiece = gameState.currentPiece ?: return
+        val ghostPiece = engine.getGhostPieceOptimized(gameState) ?: return
+
+        // Start animation
+        isHardDropping = true
+        hardDropStartY = currentPiece.y
+        hardDropTargetY = ghostPiece.y
+        hardDropAnimationProgress = 0f
+
+        val dropDistance = hardDropTargetY - hardDropStartY
+        if (dropDistance <= 0) {
+            // No distance to drop, finish immediately
+            isHardDropping = false
+            gameState = engine.hardDrop(gameState)
+            return
+        }
+
+        // Animate the drop (faster animation - 100ms total for snappy feel)
+        val animationDuration = 100L
+        val frameTime = 10L // ~100 FPS for smooth but not excessive
+        val totalFrames = (animationDuration / frameTime).toInt()
+
+        repeat(totalFrames) { frame ->
+            delay(frameTime)
+            hardDropAnimationProgress = (frame + 1).toFloat() / totalFrames
+
+            // Simple ease-out animation for natural deceleration
+            val easedProgress =
+                1f - (1f - hardDropAnimationProgress) * (1f - hardDropAnimationProgress)
+
+            val currentY = hardDropStartY + (dropDistance * easedProgress).toInt()
+
+            // Update piece position for visual effect
+            gameState = gameState.copy(
+                currentPiece = currentPiece.copy(y = currentY)
+            )
+        }
+
+        // Finish the drop
+        isHardDropping = false
+        hardDropAnimationProgress = 0f
+        gameState = try {
+            engine.placePieceAndContinueAsync(
+                gameState.copy(
+                    currentPiece = ghostPiece
+                )
+            )
+        } catch (e: Exception) {
+            engine.hardDrop(gameState)
+        }
+    }
+
+    // Helper function for optimized hard drop with async processing (fallback)
+    suspend fun performOptimizedHardDrop(): TetrisGameState {
+        return try {
+            // Try async processing first for better performance
+            engine.placePieceAndContinueAsync(
+                gameState.copy(
+                    currentPiece = engine.getGhostPieceOptimized(gameState)
+                )
+            )
+        } catch (e: Exception) {
+            // Fallback to synchronous processing
+            engine.hardDrop(gameState)
+        }
+    }
+
+    // Helper function for optimized auto-drop with potential line clearing
+    suspend fun performOptimizedAutoDrop(): TetrisGameState {
+        val piece = gameState.currentPiece ?: return gameState
+        val newPiece = piece.moveDown()
+
+        return if (gameState.board.isValidPositionOptimized(newPiece)) {
+            gameState.copy(currentPiece = newPiece)
+        } else {
+            // Piece can't move down, use async processing for placement and potential line clearing
+            try {
+                engine.placePieceAndContinueAsync(gameState)
+            } catch (e: Exception) {
+                // Fallback to synchronous processing
+                engine.movePieceDownOptimized(gameState)
+            }
+        }
+    }
+
+    // Settings Manager - read all settings
+    val settingsManager = remember { com.example.tetrisgame.data.managers.SettingsManager(context) }
+    val isSfxEnabledFromSettings by settingsManager.isSfxEnabled.collectAsState(initial = true)
+    val isMusicEnabledFromSettings by settingsManager.isMusicEnabled.collectAsState(initial = true)
+    val sfxVolume by settingsManager.sfxVolume.collectAsState(initial = 0.7f)
+    val musicVolume by settingsManager.musicVolume.collectAsState(initial = 0.5f)
+    val isHapticEnabled by settingsManager.isHapticEnabled.collectAsState(initial = true)
+    val gestureSensitivity by settingsManager.gestureSensitivity.collectAsState(initial = 50f)
+    val currentTheme by settingsManager.theme.collectAsState(initial = com.example.tetrisgame.data.models.GameTheme.NEON)
+    val isAIAssistantEnabled by settingsManager.isAIAssistantEnabled.collectAsState(initial = false)
+    val isGestureHintShown by settingsManager.isGestureHintShown.collectAsState(initial = false)
+
+    // Use settings values instead of parameters
+    val effectiveSoundEnabled =
+        isSfxEnabledFromSettings && isSoundEnabled // Kết hợp với parameter để tương thích
+    val effectiveMusicEnabled = isMusicEnabledFromSettings && isMusicEnabled
+    val musicManager = remember { RealMusicManager(context) }
+    val soundManager = remember { EnhancedSoundManager(context, coroutineScope) }
+    val hapticManager = remember { HapticFeedbackManager(context) }
+    val shakeController = rememberShakeController()
+    val highScoreManager =
+        remember { com.example.tetrisgame.data.managers.HighScoreManager(context) }
+    val highScore by highScoreManager.highScore.collectAsState(initial = 0)
+    val achievementManager =
+        remember { com.example.tetrisgame.data.managers.AchievementManager(context) }
+
+    // AI Assistant integration
+    val tetrisAI = remember { TetrisAI() }
+    val aiAssistant = remember { AIAssistant(tetrisAI) }
+    var aiHint by remember { mutableStateOf<String?>(null) }
+    var showAIHintOverlay by remember { mutableStateOf(false) }
+
     var previousScore by remember { mutableStateOf(0) }
     var previousLevel by remember { mutableStateOf(1) }
-    var showGestureHint by remember { mutableStateOf(true) }
+
+    // Show gesture hint only if it hasn't been shown before
+    var showGestureHint by remember(isGestureHintShown) {
+        mutableStateOf(!isGestureHintShown)
+    }
 
     // Achievement tracking (only for game-over check)
     var hardDropCount by remember { mutableStateOf(0) }
@@ -69,193 +217,171 @@ fun TetrisGame(
         maxLinesClearedAtOnce = 0
     }
 
-    // Settings Manager - read all settings
-    val settingsManager = remember { com.example.tetrisgame.data.managers.SettingsManager(context) }
-    val sfxVolume by settingsManager.sfxVolume.collectAsState(initial = 0.7f)
-    val musicVolume by settingsManager.musicVolume.collectAsState(initial = 0.5f)
-    val isHapticEnabled by settingsManager.isHapticEnabled.collectAsState(initial = true)
-    val gestureSensitivity by settingsManager.gestureSensitivity.collectAsState(initial = 50f)
-    val currentTheme by settingsManager.theme.collectAsState(initial = com.example.tetrisgame.data.models.GameTheme.NEON)
-
-    val musicGenerator = remember { MusicGenerator() }
-    val soundManager = remember { EnhancedSoundManager(context, coroutineScope) }
-    val hapticManager = remember { HapticFeedbackManager(context) }
-    val shakeController = rememberShakeController()
-    val highScoreManager = remember { com.example.tetrisgame.data.managers.HighScoreManager(context) }
-    val highScore by highScoreManager.highScore.collectAsState(initial = 0)
-    val achievementManager = remember { com.example.tetrisgame.data.managers.AchievementManager(context) }
-
-    // Apply volume settings
+    // Optimized deferred update for sound and music
     LaunchedEffect(sfxVolume) {
         soundManager.setSoundVolume(sfxVolume)
     }
-
     LaunchedEffect(musicVolume) {
-        musicGenerator.setVolume(musicVolume)
+        musicManager.setVolume(musicVolume)
     }
-
-    // Cleanup sound manager
     DisposableEffect(Unit) {
         onDispose {
             soundManager.release()
+            musicManager.stopMusic()
         }
     }
 
     LaunchedEffect(Unit) {
-        gameState = engine.spawnNewPiece(gameState)
-        if (isMusicEnabled) {
-            musicGenerator.startMusic(this)
-        }
-    }
-
-    // Control music based on game state
-    LaunchedEffect(isMusicEnabled, gameState.isPaused, gameState.isGameOver) {
-        if (isMusicEnabled && !gameState.isPaused && !gameState.isGameOver) {
-            if (!musicGenerator.isPlaying()) {
-                musicGenerator.startMusic(this)
-            }
-        } else {
-            musicGenerator.stopMusic()
-        }
-    }
-
-    // Cleanup music when leaving screen
-    DisposableEffect(Unit) {
-        onDispose {
-            musicGenerator.stopMusic()
-        }
-    }
-
-    // Detect score changes for sound effects, haptics, and screen shake
-    LaunchedEffect(gameState.score) {
-        if (gameState.score > previousScore) {
-            val scoreIncrease = gameState.score - previousScore
-            val linesCleared = gameState.lastClearedLines.size
-
-            if (scoreIncrease >= 1200) {
-                // Tetris = 4 lines cleared at once
-                maxLinesClearedAtOnce = maxOf(maxLinesClearedAtOnce, 4)
-                if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.TETRIS)
-                if (isHapticEnabled) hapticManager.onTetris()
-                shakeController.shake(intensity = 20f, duration = 200)
-            } else if (scoreIncrease > 0) {
-                // Track max lines cleared at once
-                maxLinesClearedAtOnce = maxOf(maxLinesClearedAtOnce, linesCleared)
-                if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LINE_CLEAR)
-                if (isHapticEnabled) hapticManager.onLineClear()
-                shakeController.shake(intensity = 5f * linesCleared, duration = 100)
+        coroutineScope.launch {
+            gameState = engine.spawnNewPiece(gameState)
+            if (effectiveMusicEnabled) {
+                musicManager.startMusic(coroutineScope)
             }
         }
-        previousScore = gameState.score
     }
 
-    // Detect level up
-    LaunchedEffect(gameState.level) {
-        if (gameState.level > previousLevel) {
-            if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LEVEL_UP)
-            if (isHapticEnabled) hapticManager.onLevelUp()
-        }
-        previousLevel = gameState.level
-    }
-
-    // Detect game over and save score
-    LaunchedEffect(gameState.isGameOver) {
-        if (gameState.isGameOver) {
-            if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.GAME_OVER)
-            if (isHapticEnabled) hapticManager.onGameOver()
-
-            // Save game result
-            highScoreManager.saveGameResult(
-                score = gameState.score,
-                lines = gameState.lines,
-                level = gameState.level
-            )
-
-            // Check ALL achievements once at game over
-            val gameEndTime = System.currentTimeMillis()
-            val newAchievements = achievementManager.checkAchievements(
-                score = gameState.score,
-                level = gameState.level,
-                linesInGame = gameState.lines,
-                linesClearedAtOnce = maxLinesClearedAtOnce,
-                hardDropUsed = hardDropCount > 0,
-                rotationUsed = rotationCount > 0,
-                gameStartTime = gameStartTime,
-                gameEndTime = gameEndTime,
-                piecesPlaced = piecesPlaced
-            )
-            newAchievements.forEach { achievement ->
-                onAchievementUnlocked(achievement)
-            }
-
-            // Increment game count
-            achievementManager.incrementGameCount()
-        }
-    }
-
-    // Timer for time-limited modes
-    LaunchedEffect(gameState.isPaused, gameState.isGameOver, modeConfig.hasTimeLimit) {
-        if (modeConfig.hasTimeLimit && !gameState.isPaused && !gameState.isGameOver) {
-            while (!gameState.isPaused && !gameState.isGameOver) {
-                delay(1000) // Update every second
-                val newElapsedTime = gameState.elapsedTimeSeconds + 1
-                var newTimeRemaining = gameState.timeRemainingSeconds - 1
-
-                // For Ultra mode, just track elapsed time
-                if (gameMode == com.example.tetrisgame.data.models.GameMode.ULTRA_2MIN ||
-                    gameMode == com.example.tetrisgame.data.models.GameMode.COUNTDOWN) {
-
-                    // Check if time is up
-                    if (newTimeRemaining <= 0) {
-                        newTimeRemaining = 0
-                        gameState = gameState.copy(
-                            elapsedTimeSeconds = newElapsedTime,
-                            timeRemainingSeconds = newTimeRemaining,
-                            isGameOver = true
-                        )
-                        break
-                    }
+    // Control music based on game state with deferred check
+    LaunchedEffect(effectiveMusicEnabled, gameState.isPaused, gameState.isGameOver) {
+        coroutineScope.launch {
+            if (effectiveMusicEnabled && !gameState.isPaused && !gameState.isGameOver) {
+                if (!musicManager.isPlaying()) {
+                    musicManager.startMusic(coroutineScope)
                 }
-
-                gameState = gameState.copy(
-                    elapsedTimeSeconds = newElapsedTime,
-                    timeRemainingSeconds = newTimeRemaining
-                )
-            }
-        } else {
-            // For non-time-limited modes, just track elapsed time
-            while (!gameState.isPaused && !gameState.isGameOver) {
-                delay(1000)
-                gameState = gameState.copy(
-                    elapsedTimeSeconds = gameState.elapsedTimeSeconds + 1
-                )
+            } else {
+                musicManager.stopMusic()
             }
         }
     }
 
-    // Rising Tide timer - add garbage every 10 seconds
-    LaunchedEffect(gameState.isPaused, gameState.isGameOver, gameMode) {
-        if (gameMode == com.example.tetrisgame.data.models.GameMode.RISING_TIDE &&
-            !gameState.isPaused && !gameState.isGameOver) {
-            while (!gameState.isPaused && !gameState.isGameOver) {
-                delay(1000) // Update every second
-                val newNextTide = gameState.nextTideSeconds - 1
+    // Score/level/gameover deferred side effects
+    LaunchedEffect(gameState.score) {
+        coroutineScope.launch {
+            if (gameState.score > previousScore) {
+                val scoreIncrease = gameState.score - previousScore
+                val linesCleared = gameState.lastClearedLines.size
 
-                if (newNextTide <= 0) {
-                    // Add garbage line and reset timer
-                    gameState = engine.addGarbageLine(gameState)
-                    gameState = gameState.copy(nextTideSeconds = 10) // Reset to 10 seconds
-                } else {
-                    gameState = gameState.copy(nextTideSeconds = newNextTide)
+                if (scoreIncrease >= 1200) {
+                    maxLinesClearedAtOnce = maxOf(maxLinesClearedAtOnce, 4)
+                    if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.TETRIS)
+                    if (isHapticEnabled) hapticManager.onTetris()
+                    shakeController.shake(intensity = 20f, duration = 200)
+                } else if (scoreIncrease > 0) {
+                    maxLinesClearedAtOnce = maxOf(maxLinesClearedAtOnce, linesCleared)
+                    if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LINE_CLEAR)
+                    if (isHapticEnabled) hapticManager.onLineClear()
+                    shakeController.shake(intensity = 5f * linesCleared, duration = 100)
+                }
+            }
+            previousScore = gameState.score
+        }
+    }
+
+    LaunchedEffect(gameState.level) {
+        coroutineScope.launch {
+            if (gameState.level > previousLevel) {
+                if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LEVEL_UP)
+                if (isHapticEnabled) hapticManager.onLevelUp()
+            }
+            previousLevel = gameState.level
+        }
+    }
+
+    LaunchedEffect(gameState.isGameOver) {
+        coroutineScope.launch {
+            if (gameState.isGameOver) {
+                if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.GAME_OVER)
+                if (isHapticEnabled) hapticManager.onGameOver()
+
+                highScoreManager.saveGameResult(
+                    score = gameState.score,
+                    lines = gameState.lines,
+                    level = gameState.level
+                )
+
+                val gameEndTime = System.currentTimeMillis()
+                val newAchievements = achievementManager.checkAchievements(
+                    score = gameState.score,
+                    level = gameState.level,
+                    linesInGame = gameState.lines,
+                    linesClearedAtOnce = maxLinesClearedAtOnce,
+                    hardDropUsed = hardDropCount > 0,
+                    rotationUsed = rotationCount > 0,
+                    gameStartTime = gameStartTime,
+                    gameEndTime = gameEndTime,
+                    piecesPlaced = piecesPlaced
+                )
+                newAchievements.forEach { achievement ->
+                    onAchievementUnlocked(achievement)
+                }
+                achievementManager.incrementGameCount()
+            }
+        }
+    }
+
+    // Optimized timer/garbage fall/auto drop: use launch for async processing
+    LaunchedEffect(gameState.isPaused, gameState.isGameOver, modeConfig.hasTimeLimit) {
+        coroutineScope.launch {
+            if (modeConfig.hasTimeLimit && !gameState.isPaused && !gameState.isGameOver) {
+                while (!gameState.isPaused && !gameState.isGameOver) {
+                    delay(1000)
+                    val newElapsedTime = gameState.elapsedTimeSeconds + 1
+                    var newTimeRemaining = gameState.timeRemainingSeconds - 1
+                    if (gameMode == com.example.tetrisgame.data.models.GameMode.ULTRA_2MIN ||
+                        gameMode == com.example.tetrisgame.data.models.GameMode.COUNTDOWN
+                    ) {
+
+                        if (newTimeRemaining <= 0) {
+                            newTimeRemaining = 0
+                            gameState = gameState.copy(
+                                elapsedTimeSeconds = newElapsedTime,
+                                timeRemainingSeconds = newTimeRemaining,
+                                isGameOver = true
+                            )
+                            break
+                        }
+                    }
+
+                    gameState = gameState.copy(
+                        elapsedTimeSeconds = newElapsedTime,
+                        timeRemainingSeconds = newTimeRemaining
+                    )
+                }
+            } else {
+                while (!gameState.isPaused && !gameState.isGameOver) {
+                    delay(1000)
+                    gameState = gameState.copy(
+                        elapsedTimeSeconds = gameState.elapsedTimeSeconds + 1
+                    )
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(gameState.isPaused, gameState.isGameOver, gameMode) {
+        coroutineScope.launch {
+            if (gameMode == com.example.tetrisgame.data.models.GameMode.RISING_TIDE &&
+                !gameState.isPaused && !gameState.isGameOver
+            ) {
+                while (!gameState.isPaused && !gameState.isGameOver) {
+                    delay(1000)
+                    val newNextTide = gameState.nextTideSeconds - 1
+                    if (newNextTide <= 0) {
+                        gameState = engine.addGarbageLine(gameState)
+                        gameState = gameState.copy(nextTideSeconds = 10)
+                    } else {
+                        gameState = gameState.copy(nextTideSeconds = newNextTide)
+                    }
                 }
             }
         }
     }
 
     LaunchedEffect(gameState.isPaused, gameState.isGameOver) {
-        while (!gameState.isPaused && !gameState.isGameOver && gameState.currentPiece != null) {
-            delay(gameState.calculateDropSpeed())
-            gameState = engine.movePieceDown(gameState)
+        coroutineScope.launch {
+            while (!gameState.isPaused && !gameState.isGameOver && gameState.currentPiece != null) {
+                delay(gameState.calculateDropSpeed())
+                gameState = performOptimizedAutoDrop()
+            }
         }
     }
 
@@ -269,7 +395,7 @@ fun TetrisGame(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Compact Header with Score and Next Piece (Side by Side)
+
             CompactGameHeader(
                 gameState = gameState,
                 onBackToMenu = onBackToMenu,
@@ -281,7 +407,6 @@ fun TetrisGame(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Game Board (takes most space)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -293,34 +418,56 @@ fun TetrisGame(
                     .swipeGestures(
                         onGesture = { gestureType ->
                             if (!gameState.isPaused && !gameState.isGameOver) {
-                                when (gestureType) {
-                                    GestureType.SWIPE_LEFT -> {
-                                        gameState = engine.movePieceLeft(gameState)
-                                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                                        if (isHapticEnabled) hapticManager.onMove()
-                                    }
-                                    GestureType.SWIPE_RIGHT -> {
-                                        gameState = engine.movePieceRight(gameState)
-                                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                                        if (isHapticEnabled) hapticManager.onMove()
-                                    }
-                                    GestureType.SWIPE_DOWN -> {
-                                        gameState = engine.movePieceDown(gameState)
-                                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                                        if (isHapticEnabled) hapticManager.onMove()
-                                    }
-                                    GestureType.SWIPE_UP -> {
-                                        gameState = engine.hardDrop(gameState)
-                                        hardDropCount++
-                                        piecesPlaced++
-                                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LOCK)
-                                        if (isHapticEnabled) hapticManager.onLock()
-                                    }
-                                    GestureType.TAP -> {
-                                        gameState = engine.rotatePiece(gameState)
-                                        rotationCount++
-                                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                                        if (isHapticEnabled) hapticManager.onRotate()
+                                coroutineScope.launch {
+                                    when (gestureType) {
+                                        GestureType.SWIPE_LEFT -> {
+                                            gameState = engine.movePieceLeftOptimized(gameState)
+                                            if (effectiveSoundEnabled) soundManager.playSound(
+                                                EnhancedSoundManager.SoundType.MOVE
+                                            )
+                                            if (isHapticEnabled) hapticManager.onMove()
+                                        }
+
+                                        GestureType.SWIPE_RIGHT -> {
+                                            gameState = engine.movePieceRightOptimized(gameState)
+                                            if (effectiveSoundEnabled) soundManager.playSound(
+                                                EnhancedSoundManager.SoundType.MOVE
+                                            )
+                                            if (isHapticEnabled) hapticManager.onMove()
+                                        }
+
+                                        GestureType.SWIPE_DOWN -> {
+                                            gameState = engine.movePieceDownOptimized(gameState)
+                                            if (effectiveSoundEnabled) soundManager.playSound(
+                                                EnhancedSoundManager.SoundType.MOVE
+                                            )
+                                            if (isHapticEnabled) hapticManager.onMove()
+                                        }
+
+                                        GestureType.SWIPE_UP -> {
+                                            coroutineScope.launch {
+                                                if (effectiveSoundEnabled) soundManager.playSound(
+                                                    EnhancedSoundManager.SoundType.MOVE
+                                                )
+                                                if (isHapticEnabled) hapticManager.onMove()
+                                                performAnimatedHardDrop()
+                                                hardDropCount++
+                                                piecesPlaced++
+                                                if (effectiveSoundEnabled) soundManager.playSound(
+                                                    EnhancedSoundManager.SoundType.LOCK
+                                                )
+                                                if (isHapticEnabled) hapticManager.onLock()
+                                            }
+                                        }
+
+                                        GestureType.TAP -> {
+                                            gameState = engine.rotatePieceOptimized(gameState)
+                                            rotationCount++
+                                            if (effectiveSoundEnabled) soundManager.playSound(
+                                                EnhancedSoundManager.SoundType.MOVE
+                                            )
+                                            if (isHapticEnabled) hapticManager.onRotate()
+                                        }
                                     }
                                 }
                             }
@@ -329,50 +476,71 @@ fun TetrisGame(
                     )
             ) {
                 TetrisBoard(
-                    gameState = gameState
+                    gameState = gameState,
+                    isHardDropping = isHardDropping,
+                    hardDropProgress = hardDropAnimationProgress
                 )
+
+                if (isAIAssistantEnabled && !gameState.isPaused && !gameState.isGameOver) {
+                    aiAssistant.AIHintOverlay(
+                        gameState = gameState,
+                        showHints = true,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Tetris-themed Game Controls
             TetrisStyledControls(
                 onMoveLeft = {
                     if (!gameState.isPaused) {
-                        gameState = engine.movePieceLeft(gameState)
-                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                        if (isHapticEnabled) hapticManager.onMove()
+                        coroutineScope.launch {
+                            gameState = engine.movePieceLeftOptimized(gameState)
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
+                            if (isHapticEnabled) hapticManager.onMove()
+                        }
                     }
                 },
                 onMoveRight = {
                     if (!gameState.isPaused) {
-                        gameState = engine.movePieceRight(gameState)
-                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                        if (isHapticEnabled) hapticManager.onMove()
+                        coroutineScope.launch {
+                            gameState = engine.movePieceRightOptimized(gameState)
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
+                            if (isHapticEnabled) hapticManager.onMove()
+                        }
                     }
                 },
                 onMoveDown = {
                     if (!gameState.isPaused) {
-                        gameState = engine.movePieceDown(gameState)
-                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                        if (isHapticEnabled) hapticManager.onMove()
+                        coroutineScope.launch {
+                            gameState = engine.movePieceDownOptimized(gameState)
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
+                            if (isHapticEnabled) hapticManager.onMove()
+                        }
                     }
                 },
                 onRotate = {
                     if (!gameState.isPaused) {
-                        gameState = engine.rotatePiece(gameState)
-                        rotationCount++
-                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
-                        if (isHapticEnabled) hapticManager.onRotate()
+                        coroutineScope.launch {
+                            gameState = engine.rotatePieceOptimized(gameState)
+                            rotationCount++
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
+                            if (isHapticEnabled) hapticManager.onRotate()
+                        }
                     }
                 },
                 onHardDrop = {
                     if (!gameState.isPaused) {
-                        gameState = engine.hardDrop(gameState)
-                        hardDropCount++
-                        piecesPlaced++
-                        if (isSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LOCK)
-                        if (isHapticEnabled) hapticManager.onLock()
+                        coroutineScope.launch {
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.MOVE)
+                            if (isHapticEnabled) hapticManager.onMove()
+                            performAnimatedHardDrop()
+                            hardDropCount++
+                            piecesPlaced++
+                            if (effectiveSoundEnabled) soundManager.playSound(EnhancedSoundManager.SoundType.LOCK)
+                            if (isHapticEnabled) hapticManager.onLock()
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -383,9 +551,11 @@ fun TetrisGame(
             gameState = gameState,
             highScore = highScore,
             onRestart = {
-                gameState = engine.resetGame(gameMode)
-                gameState = engine.spawnNewPiece(gameState)
-                resetAchievementStats()
+                coroutineScope.launch {
+                    gameState = engine.resetGame(gameMode)
+                    gameState = engine.spawnNewPiece(gameState)
+                    resetAchievementStats()
+                }
             },
             onBackToMenu = onBackToMenu
         )
@@ -393,12 +563,16 @@ fun TetrisGame(
         PauseMenuDialog(
             gameState = gameState,
             onResume = {
-                gameState = engine.togglePause(gameState)
+                coroutineScope.launch {
+                    gameState = engine.togglePause(gameState)
+                }
             },
             onRestart = {
-                gameState = engine.resetGame(gameMode)
-                gameState = engine.spawnNewPiece(gameState)
-                resetAchievementStats()
+                coroutineScope.launch {
+                    gameState = engine.resetGame(gameMode)
+                    gameState = engine.spawnNewPiece(gameState)
+                    resetAchievementStats()
+                }
             },
             onBackToMenu = onBackToMenu
         )
@@ -417,7 +591,32 @@ fun TetrisGame(
         // Gesture hint overlay (show for first few seconds)
         if (showGestureHint && !gameState.isGameOver) {
             GestureHintOverlay(
-                onDismiss = { showGestureHint = false }
+                onDismiss = {
+                    showGestureHint = false
+                    coroutineScope.launch {
+                        settingsManager.setGestureHintShown(true)
+                    }
+                }
+            )
+        }
+
+        // AI Assistant Hint Overlay
+        if (showAIHintOverlay && aiHint != null && isAIAssistantEnabled && !gameState.isGameOver) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showAIHintOverlay = false },
+                title = {
+                    Text(text = "AI Assistant")
+                },
+                text = {
+                    Text(text = aiHint ?: "")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showAIHintOverlay = false }
+                    ) {
+                        Text("OK")
+                    }
+                }
             )
         }
     }

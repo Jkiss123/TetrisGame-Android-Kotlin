@@ -35,6 +35,12 @@ class SettingsManager(private val context: Context) {
 
         // Theme settings
         private val THEME_KEY = stringPreferencesKey("theme")
+
+        // AI Assistant settings
+        private val AI_ASSISTANT_ENABLED_KEY = booleanPreferencesKey("ai_assistant_enabled")
+
+        // UI settings
+        private val GESTURE_HINT_SHOWN_KEY = booleanPreferencesKey("gesture_hint_shown")
     }
 
     // Audio settings
@@ -74,6 +80,17 @@ class SettingsManager(private val context: Context) {
         }
     }
 
+    // AI Assistant settings
+    val isAIAssistantEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[AI_ASSISTANT_ENABLED_KEY] ?: false
+    }
+
+    // UI settings
+    val isGestureHintShown: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[GESTURE_HINT_SHOWN_KEY] ?: false
+    }
+
+
     // Update functions
     suspend fun setSfxEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
@@ -88,14 +105,16 @@ class SettingsManager(private val context: Context) {
     }
 
     suspend fun setSfxVolume(volume: Float) {
+        val clampedVolume = volume.coerceIn(0f, 1f)
         context.dataStore.edit { preferences ->
-            preferences[SFX_VOLUME_KEY] = volume.coerceIn(0f, 1f)
+            preferences[SFX_VOLUME_KEY] = clampedVolume
         }
     }
 
     suspend fun setMusicVolume(volume: Float) {
+        val clampedVolume = volume.coerceIn(0f, 1f)
         context.dataStore.edit { preferences ->
-            preferences[MUSIC_VOLUME_KEY] = volume.coerceIn(0f, 1f)
+            preferences[MUSIC_VOLUME_KEY] = clampedVolume
         }
     }
 
@@ -106,8 +125,9 @@ class SettingsManager(private val context: Context) {
     }
 
     suspend fun setGestureSensitivity(sensitivity: Float) {
+        val clampedSensitivity = sensitivity.coerceIn(20f, 100f)
         context.dataStore.edit { preferences ->
-            preferences[GESTURE_SENSITIVITY_KEY] = sensitivity.coerceIn(20f, 100f)
+            preferences[GESTURE_SENSITIVITY_KEY] = clampedSensitivity
         }
     }
 
@@ -117,9 +137,23 @@ class SettingsManager(private val context: Context) {
         }
     }
 
+    suspend fun setAIAssistantEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[AI_ASSISTANT_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun setGestureHintShown(shown: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[GESTURE_HINT_SHOWN_KEY] = shown
+        }
+    }
+
+
     suspend fun resetToDefaults() {
         context.dataStore.edit { preferences ->
             preferences.clear()
+            // Note: When cleared, gesture hint will show again (default false -> not shown yet)
         }
     }
 }

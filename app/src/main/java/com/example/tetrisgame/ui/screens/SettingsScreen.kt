@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -38,6 +39,10 @@ fun SettingsScreen(
     val isHapticEnabled by settingsManager.isHapticEnabled.collectAsState(initial = true)
     val gestureSensitivity by settingsManager.gestureSensitivity.collectAsState(initial = 50f)
     val currentTheme by settingsManager.theme.collectAsState(initial = GameTheme.NEON)
+
+    // AI Assistant settings
+    val isAIAssistantEnabled by settingsManager.isAIAssistantEnabled.collectAsState(initial = false)
+
 
     Box(
         modifier = Modifier
@@ -90,6 +95,31 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // AI Assistant Section
+                item {
+                    SettingsSectionHeader("🤖 AI ASSISTANT")
+                }
+
+                item {
+                    SettingsCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            // AI Assistant Toggle
+                            SettingsToggle(
+                                label = "Enable AI Assistant",
+                                checked = isAIAssistantEnabled,
+                                onCheckedChange = {
+                                    coroutineScope.launch {
+                                        settingsManager.setAIAssistantEnabled(it)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+
                 // Audio Section
                 item {
                     SettingsSectionHeader("🔊 AUDIO")
@@ -156,30 +186,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // Haptic Section
-                item {
-                    SettingsSectionHeader("📳 HAPTIC FEEDBACK")
-                }
-
-                item {
-                    SettingsCard {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            SettingsToggle(
-                                label = "Vibration",
-                                checked = isHapticEnabled,
-                                onCheckedChange = {
-                                    coroutineScope.launch {
-                                        settingsManager.setHapticEnabled(it)
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
                 // Controls Section
                 item {
                     SettingsSectionHeader("🎮 CONTROLS")
@@ -203,6 +209,30 @@ fun SettingsScreen(
                                     gestureSensitivity < 40f -> "Low"
                                     gestureSensitivity < 70f -> "Medium"
                                     else -> "High"
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Haptic Section
+                item {
+                    SettingsSectionHeader("📳 HAPTIC FEEDBACK")
+                }
+
+                item {
+                    SettingsCard {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            SettingsToggle(
+                                label = "Vibration",
+                                checked = isHapticEnabled,
+                                onCheckedChange = {
+                                    coroutineScope.launch {
+                                        settingsManager.setHapticEnabled(it)
+                                    }
                                 }
                             )
                         }
@@ -238,6 +268,31 @@ fun SettingsScreen(
                 // Reset Button
                 item {
                     Spacer(modifier = Modifier.height(8.dp))
+
+                    // Reset Gesture Hint Button
+                    Button(
+                        onClick = {
+                            coroutineScope.launch {
+                                settingsManager.setGestureHintShown(false)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF4CAF50).copy(alpha = 0.3f)
+                        ),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "🎮 SHOW GESTURE HINTS AGAIN",
+                            color = Color(0xFF4CAF50),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Button(
                         onClick = {
                             coroutineScope.launch {
@@ -263,6 +318,7 @@ fun SettingsScreen(
         }
     }
 }
+
 
 @Composable
 private fun SettingsSectionHeader(text: String) {
@@ -325,6 +381,9 @@ private fun SettingsSlider(
     onValueChange: (Float) -> Unit,
     valueDisplay: String
 ) {
+    // State local để tracking giá trị đang thay đổi
+    var localValue by remember(value) { mutableStateOf(value) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -346,8 +405,11 @@ private fun SettingsSlider(
             )
         }
         Slider(
-            value = value,
-            onValueChange = onValueChange,
+            value = localValue,
+            onValueChange = { newValue ->
+                localValue = newValue
+                onValueChange(newValue)
+            },
             colors = SliderDefaults.colors(
                 thumbColor = Color(0xFF00D4FF),
                 activeTrackColor = Color(0xFF00D4FF),
