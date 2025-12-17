@@ -318,5 +318,6 @@ private fun getCategoryIcon(category: AchievementCategory): String {
         AchievementCategory.SPEED -> "⏱️"
         AchievementCategory.SKILL -> "🎮"
         AchievementCategory.SURVIVAL -> "💀"
+        AchievementCategory.MODE -> "🎮"
     }
 }
