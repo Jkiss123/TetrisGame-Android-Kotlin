@@ -10,13 +10,13 @@ Android development techniques.
 
 ## 📱 Screenshots
 
-| Main Menu                               | Game Modes                                | Gameplay                              | Settings                              |
-|-----------------------------------------|-------------------------------------------|---------------------------------------|---------------------------------------|
-| ![Main Menu](screenshots/main_menu.png) | ![Game Modes](screenshots/game_modes.png) | ![Gameplay](screenshots/gameplay.png) | ![Settings](screenshots/settings.png) |
+| Main Menu                               | Game Modes                                | Gameplay                              |
+|-----------------------------------------|-------------------------------------------|---------------------------------------|
+| ![Main Menu](screenshots/main_menu.png) | ![Game Modes](screenshots/game_modes.png) | ![Gameplay](screenshots/gameplay.png) |
 
-| Achievements                                  | High Scores                                 | Zen Mode                              | Challenge Mode                               |
-|-----------------------------------------------|---------------------------------------------|---------------------------------------|----------------------------------------------|
-| ![Achievements](screenshots/achievements.png) | ![High Scores](screenshots/high_scores.png) | ![Zen Mode](screenshots/zen_mode.png) | ![Challenge](screenshots/challenge_mode.png) |
+| Settings                              | Achievements                                  | High Scores                                 |
+|---------------------------------------|-----------------------------------------------|---------------------------------------------|
+| ![Settings](screenshots/settings.png) | ![Achievements](screenshots/achievements.png) | ![High Scores](screenshots/high_scores.png) |
 
 ## ✨ Features
 
